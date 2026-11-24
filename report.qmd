@@ -1,0 +1,540 @@
+---
+title: "Biomedical ANOVA in R: A Synthetic Cytokine Expression Study"
+subtitle: "One-way and two-way ANOVA with entirely synthetic data"
+format:
+  html:
+    toc: true
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show R code"
+execute:
+  cache: false
+  message: false
+  warning: true
+  error: false
+  fig-width: 7
+  fig-height: 4.5
+---
+
+> **Entirely synthetic data; hypothetical treatments.** Both synthetic datasets are available in `data/`. Parts A and B contain the one-way and two-way analyses, respectively.
+
+## Context and scope
+
+This independent demonstration is inspired by prior experience contributing to biomedical statistical analysis. No laboratory data or study-specific details will be disclosed. Simulation, coding, diagnostics, and reporting for this portfolio are new work undertaken independently in 2026.
+
+The objective is to demonstrate one-way and two-way ANOVA and careful quantitative interpretation, not to reconstruct a specific study or infer real treatment efficacy.
+
+## Experimental units and response
+
+Each observation represents the summarized endpoint of one hypothetical independent biological experimental unit. Technical replicates are not separate observations and will not be simulated in the core examples. Shared batch effects and repeated measurements are outside the core design.
+
+Let Y denote a positive, dimensionless simulated relative cytokine-expression value and Z = log2(Y). The reference is a fixed theoretical calibration level, not the observed mean of a sampled control group. The primary analysis will use Z. Exponentiated log2 mean differences will be interpreted as geometric-mean ratios, not arithmetic-mean differences.
+
+Treatment levels:
+
+- `Hypothetical_Control`
+- `Hypothetical_Treatment_A`
+- `Hypothetical_Treatment_B`
+
+The control represents a hypothetical reference preparation evaluated independently at each concentration. It is not an untreated group copied across concentration labels. All units share the same hypothetical inflammatory context.
+
+Concentration levels are Low, Medium, and High, corresponding to fictional relative units 1, 2, and 4. Concentration will be modeled as a categorical factor; no continuous dose-response curve or interpolation is implied.
+
+## Synthetic-data generation
+
+The implemented generator samples independent normal observations on the log2 scale with the cell means below and residual SD 0.4, then transforms each value using Y = 2^Z. These are independently chosen educational assumptions, not values obtained from laboratory data or a publication.
+
+| Treatment | Low | Medium | High |
+|---|---:|---:|---:|
+| Hypothetical_Control | 0.00 | 0.00 | 0.00 |
+| Hypothetical_Treatment_A | -0.10 | -0.25 | -0.40 |
+| Hypothetical_Treatment_B | -0.05 | -0.55 | -1.05 |
+
+- One-way example: use the Medium means, 12 units per treatment, seed 202601.
+- Two-way example: use all nine combinations, 12 units per combination, seed 202602.
+- Generate the two examples separately; do not reuse observations as independent validation.
+- Do not change seeds or parameters to obtain a desired p-value or visually ordered sample means.
+- Sample size is an educational precision choice, not a claim about real-experiment feasibility or power.
+
+## Research questions and analysis map
+
+1. **One-way example:** at a fixed Medium concentration, do the three treatments have different mean log2 cytokine expression? Response: `log2_expression`; factor: `treatment`.
+2. **Two-way example:** does the treatment difference change with concentration? Response: `log2_expression`; factors: `treatment` and categorical `concentration`, including their interaction.
+
+These are experimental group-comparison questions, not correlations between record IDs or a search across every CSV column. `expression_relative` and `log2_expression` encode the same outcome on two scales. The [data dictionary](data/README.md) describes all columns and their analytical roles.
+
+## Part A: one-way ANOVA
+
+### Research question and variables
+
+At the fixed **Medium concentration**, do the three hypothetical treatments differ in their mean log2 cytokine expression?
+
+| Role | Variable | Use in this analysis |
+|---|---|---|
+| Response | `log2_expression` | Continuous outcome being compared |
+| Grouping factor | `treatment` | Control, Treatment A, Treatment B |
+| Held fixed | `concentration` | Medium for all 36 units; not another predictor |
+| Identifiers | `experiment_id`, `unit_id` | Identify records; not model predictors |
+| Original-scale response | `expression_relative` | Descriptive summaries; not a second outcome test |
+
+The model is $Z_{ik}=\mu+\alpha_i+\epsilon_{ik}$, where $Z$ is log2 expression. The null hypothesis is $\mu_C=\mu_A=\mu_B$; at least one mean differs under the alternative. The model assumes independent, approximately normal errors with a common variance on the analysis scale.
+
+The omnibus F test compares **between-group variation with within-group variation**. It does not identify which treatments differ, so two treatment-versus-control comparisons are specified in advance. The nominal significance level is 0.05, with the stated multiplicity adjustment for the contrast family.
+
+### Prepare the report tools
+
+This setup loads plotting and comparison tools and sets display options; it does not fit a model. In a Quarto code block, `#| label:` names the block, and `#| include: false` runs it without displaying it in the HTML. Ordinary `#` lines are comments explaining the R code.
+
+```{r}
+#| label: setup
+#| include: false
+library(ggplot2)
+library(emmeans)
+
+# Output folders and display formatting only.
+dir.create("outputs/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("outputs/tables", recursive = TRUE, showWarnings = FALSE)
+fmt <- function(x) sprintf("%.3f", x)
+fmt_p <- function(x) format.pval(x, digits = 3, eps = 0.001)
+theme_set(theme_minimal(base_size = 12))
+```
+
+### Read the data and name the groups
+
+Read the CSV, then tell R that treatment is a categorical variable. The order below keeps Control as the reference group; the shorter labels are for display only.
+
+```{r}
+#| label: read-oneway
+oneway <- read.csv("data/oneway_synthetic.csv")
+oneway$treatment <- factor(
+  oneway$treatment,
+  levels = c("Hypothetical_Control", "Hypothetical_Treatment_A", "Hypothetical_Treatment_B"),
+  labels = c("Control", "Treatment A", "Treatment B")
+)
+```
+
+### Check the groups
+
+Confirm that each group has 12 observations, all observations are at Medium concentration, and no values are missing. `stopifnot()` stops execution if a condition is false; it is a data check, not a statistical test. The generation script also checks unit IDs and valid response values.
+
+```{r}
+#| label: check-oneway
+stopifnot(
+  !anyNA(oneway),
+  all(table(oneway$treatment) == 12),
+  all(oneway$concentration == "Medium")
+)
+table(oneway$treatment)
+```
+
+### Summarize each group
+
+`tapply(values, group, mean)` calculates a mean separately for each group. Replacing `mean` with `sd` gives the group standard deviations. The same pattern is used for both expression scales.
+
+```{r}
+#| label: summarize-oneway
+group <- oneway$treatment
+
+group_summary <- data.frame(
+  treatment = levels(group),
+  n = as.vector(table(group)),
+  mean_relative = tapply(oneway$expression_relative, group, mean),
+  sd_relative = tapply(oneway$expression_relative, group, sd),
+  mean_log2 = tapply(oneway$log2_expression, group, mean),
+  sd_log2 = tapply(oneway$log2_expression, group, sd),
+  row.names = NULL
+)
+```
+
+Save these summaries as a CSV and display a formatted table in the report. These two lines only export and present results.
+
+```{r}
+#| label: display-oneway-summary
+write.csv(group_summary, "outputs/tables/oneway_summary.csv", row.names = FALSE)
+knitr::kable(group_summary, digits = 3, caption = "Descriptive summaries of independent synthetic units.")
+```
+
+Each group contains `r group_summary$n[1]` independent synthetic units. SD describes the spread of observations, not the uncertainty of an estimated mean.
+
+### Fit the model
+
+```{r}
+#| label: fit-oneway
+fit <- aov(log2_expression ~ treatment, data = oneway)
+anova_table <- data.frame(term = rownames(anova(fit)), anova(fit),
+                          row.names = NULL, check.names = FALSE)
+write.csv(anova_table, "outputs/tables/oneway_anova.csv", row.names = FALSE)
+anova_display <- anova_table
+anova_display[["Pr(>F)"]] <- ifelse(is.na(anova_table[["Pr(>F)"]]), "—",
+                                    fmt_p(anova_table[["Pr(>F)"]]))
+knitr::kable(anova_display, digits = 3, caption = "One-way ANOVA on log2 expression.")
+```
+
+The overall result is **F(`r anova_table$Df[1]`, `r anova_table$Df[2]`) = `r fmt(anova_table[["F value"]][1])`, p `r if (anova_table[["Pr(>F)"]][1] < 0.001) "< 0.001" else paste("=", fmt_p(anova_table[["Pr(>F)"]][1]))`**. This provides `r if (anova_table[["Pr(>F)"]][1] < 0.05) "evidence against equality of the three log2 means" else "insufficient evidence to reject equality of the three log2 means"` in this synthetic scenario. It does not establish a real biomedical effect.
+
+### Group estimates and observations
+
+```{r}
+#| label: group-estimates
+group_emm <- emmeans(fit, ~ treatment)
+group_estimates <- as.data.frame(confint(group_emm, adjust = "none"))
+group_estimates$geometric_mean <- 2^group_estimates$emmean
+group_estimates$geometric_lower <- 2^group_estimates$lower.CL
+group_estimates$geometric_upper <- 2^group_estimates$upper.CL
+write.csv(group_estimates, "outputs/tables/oneway_group_estimates.csv", row.names = FALSE)
+knitr::kable(group_estimates, digits = 3,
+             caption = "Model means with pointwise 95% CIs; emmean and CL columns are on the log2 scale.")
+```
+
+::: {.callout-note}
+Back-transformed estimates are **geometric means**, not the arithmetic means in the descriptive table. A confidence interval describes estimation uncertainty, not a range containing 95% of observations. Group-mean intervals are pointwise; the planned treatment comparisons below use simultaneous intervals.
+:::
+
+```{r}
+#| label: fig-oneway-observations
+#| fig-cap: "Entirely synthetic observations at Medium concentration. Black points and bars show estimated log2 means and pointwise 95% CIs. Horizontal jitter only separates overlapping points."
+observation_plot <- ggplot(oneway, aes(treatment, log2_expression)) +
+  geom_point(aes(color = treatment), alpha = 0.7, size = 2,
+             position = position_jitter(width = 0.12, height = 0, seed = 101)) +
+  geom_errorbar(data = group_estimates, inherit.aes = FALSE,
+                aes(x = treatment, ymin = lower.CL, ymax = upper.CL), width = 0.12) +
+  geom_point(data = group_estimates, aes(treatment, emmean), size = 3, color = "black") +
+  scale_color_manual(values = c("#667085", "#007F86", "#9864A8"), guide = "none") +
+  labs(x = "Hypothetical treatment", y = "Simulated cytokine expression (log2)")
+ggsave("outputs/figures/oneway_observations.png", observation_plot,
+       width = 7, height = 4.5, dpi = 160)
+observation_plot
+```
+
+### Planned treatment-versus-control comparisons
+
+The two-sided A-minus-Control and B-minus-Control contrasts form one family of two tests. A multivariate-t adjustment accounts for their shared-control correlation (Dunnett-type inference). Both are reported as planned regardless of the omnibus result. No A-versus-B test was specified.
+
+```{r}
+#| label: control-comparisons
+control_contrasts <- contrast(group_emm, method = "trt.vs.ctrl", ref = 1)
+# Fix numerical integration separately from data generation.
+set.seed(202603)
+comparisons <- as.data.frame(summary(control_contrasts, infer = c(TRUE, TRUE), adjust = "mvt"))
+comparisons$ratio <- 2^comparisons$estimate
+comparisons$ratio_lower <- 2^comparisons$lower.CL
+comparisons$ratio_upper <- 2^comparisons$upper.CL
+write.csv(comparisons, "outputs/tables/oneway_control_comparisons.csv", row.names = FALSE)
+comparison_display <- comparisons[c("contrast", "estimate", "lower.CL", "upper.CL",
+                                     "ratio", "ratio_lower", "ratio_upper", "p.value")]
+comparison_display$p.value <- fmt_p(comparison_display$p.value)
+knitr::kable(comparison_display, digits = 3,
+             caption = "Log2 differences and geometric-mean ratios, simultaneous 95% CIs, and adjusted p-values.")
+```
+
+Treatment A's estimated geometric-mean ratio to control is **`r fmt(comparisons$ratio[1])`**, with simultaneous 95% CI **[`r fmt(comparisons$ratio_lower[1])`, `r fmt(comparisons$ratio_upper[1])`]**. Treatment B's ratio is **`r fmt(comparisons$ratio[2])`**, with CI **[`r fmt(comparisons$ratio_lower[2])`, `r fmt(comparisons$ratio_upper[2])`]**. A ratio below 1 indicates lower geometric mean expression in the synthetic candidate group. An interval containing 1 indicates that equal geometric means remain compatible with this comparison. Failure to reject a difference does not establish equivalence.
+
+```{r}
+#| label: fig-oneway-contrasts
+#| fig-cap: "Entirely synthetic comparisons. Points show geometric-mean ratios; bars show simultaneous 95% CIs for the two-comparison family. The dashed line at 1 indicates equal geometric means."
+contrast_plot <- ggplot(comparisons, aes(ratio, contrast)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  geom_errorbar(aes(xmin = ratio_lower, xmax = ratio_upper), orientation = "y", width = 0.12) +
+  geom_point(size = 3, color = "#007F86") +
+  scale_x_log10() +
+  scale_y_discrete(labels = function(x) sub(" - ", " / ", x, fixed = TRUE)) +
+  labs(x = "Geometric-mean ratio to control (logarithmic axis)", y = NULL)
+ggsave("outputs/figures/oneway_contrasts.png", contrast_plot,
+       width = 7, height = 3.5, dpi = 160)
+contrast_plot
+```
+
+### Residual diagnostics
+
+Inspect residuals on the log2 analysis scale. Residual-versus-fitted patterns may suggest unequal spread or misspecification; Q-Q departures may suggest non-normal errors. Independence follows from the sampling mechanism, not these plots. Small-sample plots cannot certify assumptions, and observations are not removed to improve significance.
+
+```{r}
+#| label: fig-oneway-diagnostics
+#| fig-cap: "Residual diagnostics for entirely synthetic data. All observations are retained; the plots are diagnostic aids, not automatic acceptance or exclusion rules."
+draw_diagnostics <- function() {
+  old_par <- par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+  on.exit(par(old_par))
+  plot(fit, which = c(1, 2), ask = FALSE, id.n = 0)
+}
+png("outputs/figures/oneway_diagnostics.png", width = 1400, height = 650, res = 160)
+draw_diagnostics()
+invisible(dev.off())
+knitr::include_graphics("outputs/figures/oneway_diagnostics.png")
+```
+
+The three vertical bands in the residual plot are expected: the model fits one mean per group. There is no pronounced increase in residual spread across fitted means. The Q-Q plot is broadly aligned in the center, with some tail departures. These small samples do not establish normality or equal variance; the prespecified sensitivity check below assesses how the contrast intervals change when the common-variance covariance estimate is relaxed.
+
+### Sensitivity to unequal variances
+
+Keep the same mean model and repeat the two contrasts using an HC3 heteroskedasticity-robust covariance estimate. Multivariate-t adjustment with residual degrees of freedom is a finite-sample approximation here, not an exact heteroskedastic test. This sensitivity analysis is not an independent discovery and cannot fix correlated observations.
+
+```{r}
+#| label: hc3-sensitivity
+robust_emm <- emmeans(fit, ~ treatment, vcov. = sandwich::vcovHC(fit, type = "HC3"))
+robust_contrasts <- contrast(robust_emm, method = "trt.vs.ctrl", ref = 1)
+set.seed(202604)
+robust_comparisons <- as.data.frame(summary(robust_contrasts, infer = c(TRUE, TRUE), adjust = "mvt"))
+write.csv(robust_comparisons, "outputs/tables/oneway_hc3_comparisons.csv", row.names = FALSE)
+robust_display <- robust_comparisons
+robust_display$p.value <- fmt_p(robust_display$p.value)
+knitr::kable(robust_display, digits = 3,
+             caption = "HC3 sensitivity: log2 differences, approximate simultaneous 95% CIs, and adjusted p-values.")
+```
+
+The estimated mean differences are unchanged because the fitted mean model is unchanged. The conventional and HC3 analyses `r if (all((comparisons$p.value < 0.05) == (robust_comparisons$p.value < 0.05))) "agree" else "differ"` in their 0.05 rejection decisions. Consider interval widths as well; agreement does not establish that the assumptions hold.
+
+### Interpretation boundaries
+
+Effect sizes are reported as log2 differences and geometric-mean ratios with intervals. No validated biological or clinical importance threshold has been specified. Lower simulated expression does not establish efficacy, safety, or a mechanism of action. This example demonstrates estimation and uncertainty in a known synthetic scenario, not a biomedical discovery.
+
+## Part B: two-way ANOVA
+
+### Research question and variables
+
+**Does the treatment difference in mean log2 cytokine expression change with concentration?** The response remains `log2_expression`. The two categorical factors are `treatment` (Control, A, B) and `concentration` (Low, Medium, High). Each of the nine combinations contains 12 independent synthetic units. IDs are not predictors, and numeric concentration units are not entered as a second version of the concentration factor.
+
+The full model is $Z_{ijk}=\mu+\alpha_i+\beta_j+(\alpha\beta)_{ij}+\epsilon_{ijk}$. The `*` in the R formula includes both main effects and their interaction:
+
+- **Treatment main effect:** treatment differences averaged equally over the three concentrations.
+- **Concentration main effect:** concentration differences averaged equally over the three treatments.
+- **Interaction:** treatment differences that change with concentration, on the log2 scale.
+
+The primary null hypothesis is that all interaction terms are zero. The two main-effect null hypotheses concern equality of the respective marginal means. Because the design is complete and balanced, the classical ANOVA decomposition gives orthogonal treatment, concentration, and interaction sums of squares. These main-effect tests describe marginal averages, not identical effects at every level of the other factor. An unbalanced design would require revisiting the estimands and tests.
+
+### Read the data and set factor levels
+
+```{r}
+#| label: read-twoway
+twoway <- read.csv("data/factorial_synthetic.csv")
+twoway$treatment <- factor(
+  twoway$treatment,
+  levels = c("Hypothetical_Control", "Hypothetical_Treatment_A", "Hypothetical_Treatment_B"),
+  labels = c("Control", "Treatment A", "Treatment B")
+)
+# Treat concentration as categories, not a linear numeric predictor.
+twoway$concentration <- factor(twoway$concentration, levels = c("Low", "Medium", "High"))
+```
+
+```{r}
+#| label: check-twoway
+stopifnot(!anyNA(twoway), all(table(twoway$treatment, twoway$concentration) == 12))
+table(twoway$treatment, twoway$concentration)
+```
+
+### Describe the nine groups
+
+`interaction()` below creates a label for each treatment–concentration combination. It groups rows for descriptive summaries; it is not itself a statistical interaction test.
+
+```{r}
+#| label: summarize-twoway
+cell <- interaction(twoway$treatment, twoway$concentration, sep = " / ")
+cell_summary <- data.frame(
+  cell = levels(cell),
+  n = as.vector(table(cell)),
+  mean_relative = tapply(twoway$expression_relative, cell, mean),
+  sd_relative = tapply(twoway$expression_relative, cell, sd),
+  mean_log2 = tapply(twoway$log2_expression, cell, mean),
+  sd_log2 = tapply(twoway$log2_expression, cell, sd),
+  row.names = NULL
+)
+```
+
+```{r}
+#| label: display-twoway-summary
+write.csv(cell_summary, "outputs/tables/twoway_summary.csv", row.names = FALSE)
+knitr::kable(cell_summary, digits = 3, caption = "Descriptive summaries: 12 independent synthetic units per combination.")
+```
+
+### Fit the full model
+
+```{r}
+#| label: fit-twoway
+fit_two <- aov(log2_expression ~ treatment * concentration, data = twoway)
+two_anova <- data.frame(term = rownames(anova(fit_two)), anova(fit_two),
+                        row.names = NULL, check.names = FALSE)
+write.csv(two_anova, "outputs/tables/twoway_anova.csv", row.names = FALSE)
+```
+
+```{r}
+#| label: display-twoway-anova
+two_display <- two_anova
+two_display[["Pr(>F)"]] <- ifelse(is.na(two_anova[["Pr(>F)"]]), "—", fmt_p(two_anova[["Pr(>F)"]]))
+knitr::kable(two_display, digits = 3, caption = "Balanced two-way ANOVA on log2 expression; omnibus p-values are nominal.")
+```
+
+The interaction result is **F(`r two_anova$Df[3]`, `r two_anova$Df[4]`) = `r fmt(two_anova[["F value"]][3])`, p `r if (two_anova[["Pr(>F)"]][3] < 0.001) "< 0.001" else paste("=", fmt_p(two_anova[["Pr(>F)"]][3]))`**. This provides `r if (two_anova[["Pr(>F)"]][3] < 0.05) "evidence that treatment differences vary with concentration" else "insufficient evidence to reject a constant treatment difference across concentrations"` on the log2 scale in this synthetic scenario. The model retains the interaction regardless of this decision.
+
+### Estimated means and interaction plot
+
+```{r}
+#| label: twoway-cell-means
+cell_emm <- emmeans(fit_two, ~ treatment * concentration)
+cell_estimates <- as.data.frame(confint(cell_emm, adjust = "none"))
+write.csv(cell_estimates, "outputs/tables/twoway_cell_estimates.csv", row.names = FALSE)
+```
+
+```{r}
+#| label: fig-twoway-interaction
+#| fig-cap: "Entirely synthetic data. Lines connect estimated log2 means; bars are pointwise 95% CIs. Concentration is categorical: connecting lines do not represent a fitted continuous dose-response curve."
+interaction_plot <- ggplot(cell_estimates, aes(concentration, emmean, color = treatment, group = treatment)) +
+  geom_line(linewidth = 0.7) +
+  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL), width = 0.08) +
+  geom_point(size = 2.5) +
+  scale_color_manual(values = c("#667085", "#007F86", "#9864A8")) +
+  labs(x = "Hypothetical concentration", y = "Estimated mean log2 expression", color = "Hypothetical treatment") +
+  theme(legend.position = "bottom")
+ggsave("outputs/figures/twoway_interaction.png", interaction_plot, width = 7, height = 4.5, dpi = 160)
+interaction_plot
+```
+
+The interaction plot shows why marginal main effects alone cannot describe every treatment comparison. Sample means need not follow the exact generating pattern because each observation includes random variation. The contrasts below quantify this pattern and its uncertainty.
+
+### Define the eight planned comparisons
+
+Six comparisons contrast A and B with control separately at each concentration. Two additional comparisons directly measure changes in these treatment effects between High and Low. For example:
+
+$$D_B=(\mu_{B,H}-\mu_{C,H})-(\mu_{B,L}-\mu_{C,L}).$$
+
+A negative $D_B$ means B's difference from control is more negative at High than at Low. It is a difference of differences, not another treatment-versus-control mean difference. The same short function specifies the family for both conventional and HC3 inference.
+
+```{r}
+#| label: define-twoway-contrasts
+planned_contrasts <- function(cell_means) {
+  by_dose <- contrast(cell_means, "trt.vs.ctrl", ref = 1, by = "concentration")
+  # Remove separate dose groups so the adjustment covers the entire family.
+  six_comparisons <- update(by_dose, by = NULL)
+  # Order: A Low, B Low, A Medium, B Medium, A High, B High.
+  changes <- contrast(six_comparisons, list(
+    "A: High minus Low" = c(-1, 0, 0, 0, 1, 0),
+    "B: High minus Low" = c(0, -1, 0, 0, 0, 1)
+  ))
+  rbind(six_comparisons, changes)
+}
+```
+
+```{r}
+#| label: estimate-twoway-contrasts
+# One multivariate-t adjustment for all eight comparisons, not one per dose.
+set.seed(202605)
+two_comparisons <- as.data.frame(summary(
+  planned_contrasts(cell_emm), infer = c(TRUE, TRUE), adjust = "mvt"
+))
+write.csv(two_comparisons, "outputs/tables/twoway_contrasts.csv", row.names = FALSE)
+```
+
+All eight prespecified comparisons share a single multivariate-t adjustment. The intervals below have simultaneous 95% coverage for this family under the model. This does not imply joint familywise error control over every omnibus test or over the separate one-way example. A significant result at one concentration and a nonsignificant result at another is not itself a test of interaction.
+
+### Treatment differences at each concentration
+
+The first six log2 differences are transformed to geometric-mean ratios. The difference-of-differences contrasts are interpreted separately below.
+
+```{r}
+#| label: twoway-simple-effects
+simple_effects <- two_comparisons[1:6, ]
+simple_effects$concentration <- factor(simple_effects$concentration, levels = c("Low", "Medium", "High"))
+simple_effects$ratio <- 2^simple_effects$estimate
+simple_effects$ratio_lower <- 2^simple_effects$lower.CL
+simple_effects$ratio_upper <- 2^simple_effects$upper.CL
+simple_display <- simple_effects[c("contrast", "concentration", "ratio", "ratio_lower", "ratio_upper", "p.value")]
+simple_display$p.value <- fmt_p(simple_display$p.value)
+knitr::kable(simple_display, digits = 3, caption = "Geometric-mean ratios to control, simultaneous 95% CIs, and adjusted p-values.")
+```
+
+```{r}
+#| label: fig-twoway-simple-effects
+#| fig-cap: "Entirely synthetic data. Treatment/control geometric-mean ratios by concentration; intervals retain the adjustment for the complete eight-comparison family. The dashed line at 1 indicates equal geometric means."
+#| fig-width: 8
+#| fig-height: 3.5
+simple_plot <- ggplot(simple_effects, aes(ratio, contrast)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  geom_errorbar(aes(xmin = ratio_lower, xmax = ratio_upper), orientation = "y", width = 0.12) +
+  geom_point(size = 2.5, color = "#007F86") +
+  facet_grid(~ concentration) +
+  scale_x_log10() +
+  scale_y_discrete(labels = function(x) sub(" - ", " / ", x, fixed = TRUE)) +
+  labs(x = "Geometric-mean ratio to control (logarithmic axis)", y = NULL)
+ggsave("outputs/figures/twoway_simple_effects.png", simple_plot, width = 8, height = 3.5, dpi = 160)
+simple_plot
+```
+
+Of the six conditional comparisons, `r sum(simple_effects$p.value < 0.05)` have adjusted p-values below 0.05. The table and plot show which concentrations support a difference and the range of compatible effect sizes. A ratio below 1 refers only to lower simulated expression; an interval including 1 is not evidence of equivalence.
+
+### Directly quantify the interaction
+
+```{r}
+#| label: display-twoway-interaction-contrasts
+change_display <- two_comparisons[7:8, c("contrast", "estimate", "lower.CL", "upper.CL", "p.value")]
+change_display$p.value <- fmt_p(change_display$p.value)
+knitr::kable(change_display, digits = 3,
+             caption = "High-minus-Low change in each treatment/control log2 difference; simultaneous 95% CIs and adjusted p-values.")
+```
+
+For B, the estimated change is **`r fmt(two_comparisons$estimate[8])` log2 units**, with simultaneous 95% CI **[`r fmt(two_comparisons$lower.CL[8])`, `r fmt(two_comparisons$upper.CL[8])`]**. This interval `r if (two_comparisons$lower.CL[8] * two_comparisons$upper.CL[8] > 0) "excludes" else "includes"` zero. For A, the change is **`r fmt(two_comparisons$estimate[7])`**, with CI **[`r fmt(two_comparisons$lower.CL[7])`, `r fmt(two_comparisons$upper.CL[7])`]**.
+
+These comparisons quantify how effects change rather than comparing significance labels. They cover only the prespecified High-minus-Low changes; the four-degree-of-freedom omnibus interaction test also includes other departures from additivity. Interaction is scale-dependent and is not evidence of pharmacological synergy.
+
+### Residual diagnostics
+
+```{r}
+#| label: fig-twoway-diagnostics
+#| fig-cap: "Residual-versus-fitted and Q-Q plots for the two-way model using entirely synthetic data. All observations are retained."
+draw_two_diagnostics <- function() {
+  old_par <- par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+  on.exit(par(old_par))
+  plot(fit_two, which = c(1, 2), ask = FALSE, id.n = 0)
+}
+png("outputs/figures/twoway_diagnostics.png", width = 1400, height = 650, res = 160)
+draw_two_diagnostics()
+invisible(dev.off())
+knitr::include_graphics("outputs/figures/twoway_diagnostics.png")
+```
+
+Residuals show no clear systematic trend across the fitted cell means, although within-cell spreads vary. The Q-Q plot broadly follows its reference line with modest tail departures. The descriptive SDs provide a complementary view of within-cell variation. These plots cannot establish independence or certify normality and equal variance; there are only 12 observations in each cell.
+
+### HC3 sensitivity analysis
+
+Use the same fitted mean model, cells, and eight-comparison family with an HC3 covariance estimate. This retains the planned estimands; it does not search for a more significant model. The robust F and multivariate-t reference distributions with residual degrees of freedom are approximations, not exact finite-sample heteroskedastic tests.
+
+```{r}
+#| label: twoway-hc3-estimates
+robust_cells <- emmeans(fit_two, ~ treatment * concentration,
+                        vcov. = sandwich::vcovHC(fit_two, type = "HC3"))
+set.seed(202606)
+two_robust <- as.data.frame(summary(
+  planned_contrasts(robust_cells), infer = c(TRUE, TRUE), adjust = "mvt"
+))
+write.csv(two_robust, "outputs/tables/twoway_hc3_contrasts.csv", row.names = FALSE)
+```
+
+```{r}
+#| label: display-twoway-hc3
+two_robust_display <- two_robust[c("contrast", "concentration", "estimate", "lower.CL", "upper.CL", "p.value")]
+two_robust_display$p.value <- fmt_p(two_robust_display$p.value)
+knitr::kable(two_robust_display, digits = 3,
+             caption = "HC3 sensitivity: log2 contrasts, approximate simultaneous 95% CIs, and adjusted p-values.")
+```
+
+```{r}
+#| label: twoway-hc3-joint-test
+robust_joint <- as.data.frame(joint_tests(robust_cells))
+write.csv(robust_joint, "outputs/tables/twoway_hc3_joint_tests.csv", row.names = FALSE)
+robust_interaction <- robust_joint[robust_joint[[1]] == "treatment:concentration", ]
+```
+
+The HC3 interaction test gives **F(`r robust_interaction$df1`, `r robust_interaction$df2`) = `r fmt(robust_interaction$F.ratio)`, p `r if (robust_interaction$p.value < 0.001) "< 0.001" else paste("=", fmt_p(robust_interaction$p.value))`**. It `r if ((robust_interaction$p.value < 0.05) == (two_anova[["Pr(>F)"]][3] < 0.05)) "agrees" else "disagrees"` with the conventional interaction test at the 0.05 level. Among the eight contrasts, `r sum((two_comparisons$p.value < 0.05) != (two_robust$p.value < 0.05))` rejection decisions change under HC3. The reported interval widths and any changes in decisions should be considered together; neither analysis validates real biomedical efficacy.
+
+
+## Limitations
+
+The known generating mechanism simplifies biology, normalization, and dependence. These examples omit shared batches, technical repeats, missingness, and detection limits. Neither sample sizes nor effect parameters have been calibrated to a real experiment. No validated biomedical interpretation follows from these synthetic comparisons.
+
+## Reproducibility
+
+Run `run.R` from the project root to regenerate both CSVs and execute this report in a new R process. The generation seeds are 202601 and 202602. Separate fixed seeds control plot jitter (101), one-way classical/HC3 multivariate-t integration (202603/202604), and two-way classical/HC3 integration (202605/202606). The report does not use cached analysis results. Numerical results should be compared at a stated tolerance across different software environments; the HTML file itself need not be byte-identical.
+
+```{r}
+#| label: session-information
+#| code-fold: true
+sessionInfo()
+```
+

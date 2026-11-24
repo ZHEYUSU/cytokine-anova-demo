@@ -1,0 +1,4 @@
+"model term","df1","df2","F.ratio","p.value"
+"treatment",2,99,18.274,1.75920819767402e-07
+"concentration",2,99,11.231,4.02019414813863e-05
+"treatment:concentration",4,99,2.618,0.0395085255749944
